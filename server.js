@@ -3,13 +3,11 @@ const fetch = require('node-fetch');
 const cors = require('cors');
 const app = express();
 
-// CORS für alle Origins erlauben (nur dein Dashboard ruft das auf)
 app.use(cors());
-app.use(express.json());
+app.use(express.json({limit:'10mb'}));
 
-// Jira-Proxy: leitet alle /jira/* Anfragen an Atlassian weiter
-app.all('/jira/*', async (req, res) => {
-  const path = req.params[0];
+// Gemeinsame Proxy-Funktion
+async function atlassianProxy(req, res, baseUrl) {
   const domain = req.headers['x-jira-domain'];
   const email  = req.headers['x-jira-email'];
   const token  = req.headers['x-jira-token'];
@@ -18,9 +16,9 @@ app.all('/jira/*', async (req, res) => {
     return res.status(400).json({ error: 'Fehlende Credentials (x-jira-domain, x-jira-email, x-jira-token)' });
   }
 
-  // Query-String übernehmen
+  const path = req.params[0];
   const queryString = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
-  const url = `https://${domain}/rest/api/3/${path}${queryString}`;
+  const url = `https://${domain}${baseUrl}${path}${queryString}`;
   const auth = Buffer.from(`${email}:${token}`).toString('base64');
 
   try {
@@ -31,7 +29,7 @@ app.all('/jira/*', async (req, res) => {
         'Content-Type': 'application/json',
         'Accept': 'application/json'
       },
-      body: ['POST', 'PUT'].includes(req.method) ? JSON.stringify(req.body) : undefined
+      body: ['POST', 'PUT', 'PATCH'].includes(req.method) ? JSON.stringify(req.body) : undefined
     });
 
     const data = await response.json().catch(() => ({}));
@@ -40,10 +38,16 @@ app.all('/jira/*', async (req, res) => {
     console.error('Proxy-Fehler:', e.message);
     res.status(500).json({ error: e.message });
   }
-});
+}
 
-// Health-Check für Render.com
+// Jira REST API
+app.all('/jira/*', (req, res) => atlassianProxy(req, res, '/rest/api/3/'));
+
+// Confluence REST API
+app.all('/confluence/*', (req, res) => atlassianProxy(req, res, '/wiki/'));
+
+// Health-Check
 app.get('/health', (_, res) => res.json({ status: 'ok', service: 'massarbyte-jira-proxy' }));
 
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`maßarbyte Jira-Proxy läuft auf Port ${PORT}`));
+app.listen(PORT, () => console.log(`maßarbyte Proxy läuft auf Port ${PORT}`));
